@@ -2,6 +2,13 @@
 
 All notable changes to ClashTier are documented in this file.
 
+## 1.0.2
+
+- **Clash-only mode**: when no ZeroTier network is enabled, `VpnService` skips PLANET/libzt/SOCKS5 bridge and the experimental ZT outbound, clears the ZT status card, and composes a Clash-only profile (`ztSocksPort=0`, `ztMihomo=null`); `ProfileComposer` filters manual policies targeting ZeroTier, and the Go `core/profile` override allows `ztSocksPort==0` without adding a socks5 outbound.
+- **Settings import/export**: new `SettingsTransfer` (export as JSON to `Downloads/ClashTier/ClashTier-settings-<time>.json`, excluding profile YAML; ZT custom PLANET carried as Base64; import preserves local YAML for matching profiles and uses a default YAML for new ones). Shared `LogFiles.writeDownload` helper; the "Logs" page is renamed "Logs & Settings" with export/import buttons.
+- **Experimental backend merged into the main release**: the built-in `zerotier` outbound is now part of the standard `ClashTier-1.0.2-release-arm64-v8a.apk`; no separate `-zt-mihomo-experimental` package is published.
+- **Tests**: Kotlin 39/39 and Go 7/7 passing (added Clash-only profile composition and `SettingsTransfer` tests).
+
 ## 1.0.1
 
 - **SOCKS5 UDP ASSOCIATE**: UDP relay added to the bridge (TCP control connection + local loopback relay); mihomo's injected ZT socks5 outbound sets `udp: true`, so UDP traffic inside the ZT network (including UDP DNS) passes through. `BIND` and ICMP/ARP traffic remain unsupported.

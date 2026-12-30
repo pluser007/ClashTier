@@ -234,9 +234,9 @@ rules:
 }
 
 func TestComposeProfileRejectsInvalidInput(t *testing.T) {
-	badSpec := `{"ztProxyName":"ZT","ztSocksPort":0}`
+	badSpec := `{"ztProxyName":"ZT","ztSocksPort":70000}`
 	if _, err := Compose(sampleProfile, badSpec); err == nil {
-		t.Error("expected error for port 0")
+		t.Error("expected error for port 70000")
 	}
 	if _, err := Compose("   ", mustSpec(t, injectSpec{ZtProxyName: "ZT", ZtSocksPort: 1080})); err == nil {
 		t.Error("expected error for empty profile")
@@ -335,6 +335,35 @@ func TestComposeProfileMihomoRequiresNetworks(t *testing.T) {
 	spec := mustSpec(t, injectSpec{ZtProxyName: "ZT", ZtMihomo: &ztMihomoSpec{}})
 	if _, err := Compose(sampleProfile, spec); err == nil {
 		t.Error("expected error for ztMihomo without networks")
+	}
+}
+
+func TestComposeProfileClashOnlyWhenNoZeroTier(t *testing.T) {
+	spec := mustSpec(t, injectSpec{ZtProxyName: "ZT", ZtSocksPort: 0})
+	out, err := Compose(sampleProfile, spec)
+	if err != nil {
+		t.Fatalf("clash-only compose failed: %v", err)
+	}
+	var root map[string]interface{}
+	if err := yaml.Unmarshal([]byte(out), &root); err != nil {
+		t.Fatalf("unmarshal output: %v", err)
+	}
+	proxies, _ := root["proxies"].([]interface{})
+	for _, p := range proxies {
+		if m, ok := p.(map[string]interface{}); ok {
+			if m["type"] == "socks5" || m["type"] == "zerotier" {
+				t.Errorf("unexpected ZT outbound in clash-only mode: %v", m)
+			}
+		}
+	}
+	rules, _ := root["rules"].([]interface{})
+	if len(rules) == 0 {
+		t.Errorf("rules missing in clash-only mode")
+	}
+	for _, r := range rules {
+		if s, ok := r.(string); ok && strings.HasPrefix(s, "IP-CIDR") && strings.Contains(s, ",ZT") {
+			t.Errorf("unexpected ZT-injected rule in clash-only mode: %s", s)
+		}
 	}
 }
 

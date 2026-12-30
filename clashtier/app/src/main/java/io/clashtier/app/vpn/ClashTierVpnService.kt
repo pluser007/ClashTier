@@ -208,27 +208,38 @@ class ClashTierVpnService : VpnService() {
         tunStarted = false
         signature = ""
 
-        // ---- 1. PLANET ----
-        val planet: ByteArray?
-        if (state.useCustomPlanet) {
-            val f = store.planetFile()
-            if (!f.isFile) throw IllegalStateException("已启用自定义 PLANET 但 planet 文件不存在，请重新导入")
-            planet = f.readBytes()
-        } else {
-            // 清理上一次自定义 PLANET 留下的 roots 缓存，否则 libzt 会继续使用旧 world
-            java.io.File(ztHome, "roots").delete()
-            planet = null
-        }
-
-        // ---- 2. ZeroTier：默认 libzt 节点；实验开关开启时改由 mihomo 内置 zerotier 出站拨号 ----
+        // ---- 1/2. ZeroTier：未启用任何网络时直接跳过（只用 Clash）；否则默认 libzt 节点，实验开关开启时由 mihomo 内置 zerotier 出站拨号 ----
         var nodeLabel: String
-        if (state.ztMihomo) {
+        if (enabled.isEmpty()) {
+            nodeLabel = ""
+            update {
+                it.copy(
+                    running = false, phase = "启动 Clash（未配置 ZeroTier 网络）…", error = null,
+                    nodeId = "", online = false, ztSocksPort = 0, ztNetworks = emptyList(),
+                )
+            }
+            AppLog.i(TAG, "clash-only mode: no enabled ZeroTier networks")
+        } else if (state.ztMihomo) {
+            if (state.useCustomPlanet && !store.planetFile().isFile) {
+                throw IllegalStateException("已启用自定义 PLANET 但 planet 文件不存在，请重新导入")
+            }
             prepareZtMihomoDirs(state, enabled)
             nodeLabel = readMihomoNodeId(state, enabled)
             update { it.copy(running = false, phase = "ZeroTier 出站由 mihomo 接管（实验）…", error = null) }
             showNotification("正在启动 ZeroTier（mihomo 出站）…")
             AppLog.i(TAG, "zt backend=mihomo node=$nodeLabel networks=${enabled.map { it.hexId }}")
         } else {
+            // 自定义 PLANET 只在 libzt 后端使用
+            val planet: ByteArray?
+            if (state.useCustomPlanet) {
+                val f = store.planetFile()
+                if (!f.isFile) throw IllegalStateException("已启用自定义 PLANET 但 planet 文件不存在，请重新导入")
+                planet = f.readBytes()
+            } else {
+                // 清理上一次自定义 PLANET 留下的 roots 缓存，否则 libzt 会继续使用旧 world
+                java.io.File(ztHome, "roots").delete()
+                planet = null
+            }
             update { it.copy(running = false, phase = "启动 ZeroTier 节点…", error = null) }
             showNotification("正在启动 ZeroTier 节点…")
             val engine = ZeroTierEngine()
@@ -293,8 +304,11 @@ class ClashTierVpnService : VpnService() {
         tunStarted = true
         isRunning = true
         publishPlan(resp, snap, phase = "已连接")
-        showNotification("已连接 · node ${nodeLabel.ifBlank { "mihomo" }.take(10)}… · ${resp.plan.rules.size} 条注入规则")
-        AppLog.i(TAG, "VPN established: stack=$stack socks=$socksPort rules=${resp.plan.rules.size} ztBackend=${if (state.ztMihomo) "mihomo" else "libzt"}")
+        showNotification(
+            if (nodeLabel.isBlank()) "已连接 · Clash · ${resp.plan.rules.size} 条注入规则"
+            else "已连接 · node ${nodeLabel.take(10)}… · ${resp.plan.rules.size} 条注入规则"
+        )
+        AppLog.i(TAG, "VPN established: stack=$stack socks=$socksPort rules=${resp.plan.rules.size} ztBackend=${if (enabled.isEmpty()) "none" else if (state.ztMihomo) "mihomo" else "libzt"}")
     }
 
     /**
@@ -400,21 +414,25 @@ class ClashTierVpnService : VpnService() {
     }
 
     private fun compose(state: AppState, snap: List<Pair<ZtNetworkConfig, ZtNetworkState>>): ProfileComposer.Response {
+        // 本次会话是否真的在跑 ZeroTier：会话以 Clash-only 启动时 zt==null 且 socksPort==0；
+        // 之后用户即使新增 ZT 网络，在重连之前也只按 Clash-only 合成，不注入不存在的 ZT 出站。
+        val ztActive = snap.isNotEmpty() && (state.ztMihomo || (zt != null && socksPort > 0))
         val sources = ArrayList<ZeroTierCidrSource>()
         for ((net, st) in snap) {
+            if (!ztActive) break
             for (c in st.addresses) sources.add(ZeroTierCidrSource(net.networkId, c))
             // controller 下发的 managed routes 前缀也导进 ZeroTier（默认路由 0.0.0.0/0 会被 PriorityResolver 忽略）
             for (r in ztConf(state, net).routes) {
                 sources.add(ZeroTierCidrSource(net.networkId, r))
             }
         }
-        val ztDns = state.ztNetworks.filter { it.enabled }.mapNotNull { net ->
+        val ztDns = if (!ztActive) emptyList() else state.ztNetworks.filter { it.enabled }.mapNotNull { net ->
             val conf = ztConf(state, net)
             val servers = net.dnsServers.ifEmpty { conf.dnsServers }
             val domains = net.dnsDomains.ifEmpty { conf.dnsDomains }
             if (servers.isEmpty()) null else ProfileComposer.ZtDns(servers, domains, net.networkId)
         }
-        val mihomoReq = if (state.ztMihomo) {
+        val mihomoReq = if (ztActive && state.ztMihomo) {
             ProfileComposer.ZtMihomoRequest(
                 planet = if (state.useCustomPlanet) SettingsStore(this).planetFile().absolutePath else "",
                 orbit = state.moons.map { m ->
@@ -435,7 +453,7 @@ class ClashTierVpnService : VpnService() {
                 profileYaml = state.profileYaml,
                 ztSources = sources,
                 settings = state.routing,
-                ztSocksPort = socksPort,
+                ztSocksPort = if (ztActive && !state.ztMihomo) socksPort else 0,
                 systemDns = systemDns,
                 ztDns = ztDns,
                 ipv6 = state.clashIpv6,

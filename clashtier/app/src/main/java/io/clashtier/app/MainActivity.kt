@@ -88,6 +88,7 @@ import io.clashtier.app.data.MoonConfig
 import io.clashtier.app.data.ProfileFetcher
 import io.clashtier.app.data.ProfileUpdater
 import io.clashtier.app.data.SettingsStore
+import io.clashtier.app.data.SettingsTransfer
 import io.clashtier.app.data.ZtNetworkConfig
 import io.clashtier.app.routing.MatchKind
 import io.clashtier.app.routing.PolicyRule
@@ -229,6 +230,7 @@ private fun HomeScreen() {
             message = message,
             onBack = { screen = HomeScreenId.HOME },
             onLogLevel = { level -> update(state.copy(logLevel = level)) },
+            onState = { update(it) },
             onMessage = { message = it },
         )
         return
@@ -312,8 +314,8 @@ private fun HomeScreen() {
             onClick = { screen = HomeScreenId.ZEROTIER },
         )
         EntryCard(
-            title = "日志选项",
-            summary = "日志级别：${SettingsStore.logLevelLabel(state.logLevel)} · 导出到 下载/ClashTier/",
+            title = "日志和配置",
+            summary = "日志级别：${SettingsStore.logLevelLabel(state.logLevel)} · 设置导入导出 · 文件导出到 下载/ClashTier/",
             buttonText = "打开",
             onClick = { screen = HomeScreenId.LOGS },
         )
@@ -1165,7 +1167,7 @@ private fun PriorityCard(state: AppState, onChange: (AppState) -> Unit) {
     }
 }
 
-// ---------------------------------------------------------------- 独立页面：日志选项
+// ---------------------------------------------------------------- 独立页面：日志和配置
 
 @Composable
 private fun LogScreen(
@@ -1173,6 +1175,7 @@ private fun LogScreen(
     message: String?,
     onBack: () -> Unit,
     onLogLevel: (String) -> Unit,
+    onState: (AppState) -> Unit,
     onMessage: (String) -> Unit,
 ) {
     val ctx = LocalContext.current
@@ -1182,6 +1185,8 @@ private fun LogScreen(
     var busy by remember { mutableStateOf(false) }
     var status by remember { mutableStateOf<String?>(null) }
     var statusOk by remember { mutableStateOf(false) }
+    var settingsStatus by remember { mutableStateOf<String?>(null) }
+    var settingsOk by remember { mutableStateOf(false) }
     BackHandler { onBack() }
 
     LaunchedEffect(tick) {
@@ -1224,6 +1229,78 @@ private fun LogScreen(
         }
     }
 
+    fun doExportSettings() {
+        if (busy) return
+        busy = true
+        settingsOk = false
+        settingsStatus = "正在导出设置…"
+        scope.launch {
+            val result = withContext(Dispatchers.IO) { SettingsTransfer.exportFile(ctx, state) }
+            busy = false
+            result.fold(
+                onSuccess = { path ->
+                    settingsOk = true
+                    settingsStatus = "设置已导出到 $path"
+                    onMessage("设置已导出到 $path")
+                },
+                onFailure = { e ->
+                    settingsOk = false
+                    settingsStatus = "导出失败：${e.message ?: e.javaClass.simpleName}"
+                    onMessage(settingsStatus ?: "导出失败")
+                },
+            )
+        }
+    }
+
+    val settingsPerm = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        if (granted) {
+            doExportSettings()
+        } else {
+            settingsOk = false
+            settingsStatus = "未授予存储权限，无法导出到 下载/ClashTier/"
+            onMessage(settingsStatus ?: "未授予存储权限")
+        }
+    }
+
+    val pickSettings = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri: Uri? ->
+        if (uri == null || busy) return@rememberLauncherForActivityResult
+        busy = true
+        settingsOk = false
+        settingsStatus = "正在导入设置…"
+        scope.launch {
+            val result = withContext(Dispatchers.IO) {
+                runCatching {
+                    val text = ctx.contentResolver.openInputStream(uri)?.use { input ->
+                        val buf = java.io.ByteArrayOutputStream()
+                        val chunk = ByteArray(8192)
+                        while (true) {
+                            val n = input.read(chunk)
+                            if (n < 0) break
+                            buf.write(chunk, 0, n)
+                            if (buf.size() > SettingsTransfer.MAX_IMPORT_BYTES) error("设置文件过大（上限 1 MB）")
+                        }
+                        buf.toString("UTF-8")
+                    } ?: error("无法读取所选文件")
+                    SettingsTransfer.importText(ctx, state, text)
+                }
+            }
+            busy = false
+            result.fold(
+                onSuccess = { outcome ->
+                    onState(outcome.state)
+                    settingsOk = true
+                    settingsStatus = "导入完成：${outcome.summary}"
+                    onMessage("设置已导入")
+                },
+                onFailure = { e ->
+                    settingsOk = false
+                    settingsStatus = "导入失败：${e.message ?: e.javaClass.simpleName}"
+                    onMessage(settingsStatus ?: "导入失败")
+                },
+            )
+        }
+    }
+
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -1231,7 +1308,7 @@ private fun LogScreen(
             .padding(14.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
-        PageHeader("日志选项", onBack)
+        PageHeader("日志和配置", onBack)
         message?.let {
             Text(it, color = MaterialTheme.colorScheme.tertiary, style = MaterialTheme.typography.bodySmall)
         }
@@ -1295,6 +1372,46 @@ private fun LogScreen(
             Text(
                 "导出位置：手机存储/下载/ClashTier/ClashTier-log-日期-时间.txt（合并应用日志与 mihomo 内核日志，单个文件最多保留末尾 2 MB）。" +
                     "清空日志只清空内部记录，已导出的文件不动。",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+        SectionCard("设置导入导出") {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Button(
+                    enabled = !busy,
+                    onClick = {
+                        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q &&
+                            ContextCompat.checkSelfPermission(ctx, Manifest.permission.WRITE_EXTERNAL_STORAGE) !=
+                            PackageManager.PERMISSION_GRANTED
+                        ) {
+                            settingsPerm.launch(Manifest.permission.WRITE_EXTERNAL_STORAGE)
+                        } else {
+                            doExportSettings()
+                        }
+                    },
+                ) { Text(if (busy) "处理中…" else "导出设置") }
+                OutlinedButton(
+                    enabled = !busy,
+                    onClick = { pickSettings.launch(arrayOf("application/json", "text/plain", "*/*")) },
+                ) { Text("导入设置") }
+            }
+            settingsStatus?.let {
+                Text(
+                    it,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = if (settingsOk) Color(0xFF1B7F3B) else MaterialTheme.colorScheme.error,
+                )
+            }
+            Text(
+                "导出内容：Clash 配置列表（仅名称/订阅地址/更新时间等，不含 YAML 正文）、当前配置与自动更新间隔；ZeroTier 网络 ID / DNS / Moon / 自定义 PLANET；日志级别；路由优先级配置。" +
+                    "文件为 JSON，导出到 手机存储/下载/ClashTier/ClashTier-settings-日期-时间.json；导入时选择之前导出的 JSON 文件。",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Text(
+                "导入规则：按导出内容替换上述设置。Clash 配置列表按导入文件替换，YAML 不导出也不覆盖——同 id/同名配置保留本地 YAML，新配置使用内置默认 YAML（可随后「拉取并保存」订阅）；" +
+                    "自定义 PLANET 文件随设置一并保存，导入文件未带且本地不存在时会关闭自定义 PLANET。",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )

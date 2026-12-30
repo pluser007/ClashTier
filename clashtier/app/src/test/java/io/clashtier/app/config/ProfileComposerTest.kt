@@ -222,4 +222,30 @@ class ProfileComposerTest {
         )
         assertEquals("strict", parse(res.specJson)["findProcessMode"])
     }
+
+    @Test
+    fun clashOnlyModeOmitsZeroTierOutboundRulesAndDns() {
+        val settings = RoutingSettings(
+            policies = listOf(
+                io.clashtier.app.routing.PolicyRule(
+                    id = "p1", kind = io.clashtier.app.routing.MatchKind.CIDR,
+                    value = "10.147.0.0/16", target = RouteTarget.ZERO_TIER,
+                ),
+            ),
+        )
+        val res = ProfileComposer.compose(
+            ProfileComposer.Request(
+                profileYaml = profile,
+                ztSources = emptyList(),
+                settings = settings,
+                ztSocksPort = 0,
+            )
+        )
+        assertEquals(emptyList<String>(), res.plan.rules)
+        assertTrue(res.warnings.any { it.contains("未配置 ZeroTier 网络") })
+        val spec = parse(res.specJson)
+        assertNull(spec["ztSocksPort"])
+        assertNull(spec["ztMihomo"])
+        assertEquals(emptyList<String>(), spec["prependRules"])
+    }
 }

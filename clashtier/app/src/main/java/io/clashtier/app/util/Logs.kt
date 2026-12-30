@@ -127,22 +127,24 @@ object LogFiles {
         val now = System.currentTimeMillis()
         val content = buildExportContent(ctx, now)
         val name = "ClashTier-log-" + SimpleDateFormat("yyyyMMdd-HHmmss", Locale.US).format(Date(now)) + ".txt"
-        val display = "下载/$EXPORT_REL_DIR/$name"
-        return runCatching {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                writeViaMediaStore(ctx, name, content)
-            } else {
-                writeLegacyDownload(name, content)
-            }
-            display
-        }
+        return runCatching { writeDownload(ctx, name, content, "text/plain") }
     }
 
-    private fun writeViaMediaStore(ctx: Context, name: String, content: String) {
+    /** 写入 `手机存储/下载/ClashTier/<name>`，返回展示用路径 `下载/ClashTier/<name>`（日志与设置导出共用） */
+    fun writeDownload(ctx: Context, name: String, content: String, mime: String = "text/plain"): String {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            writeViaMediaStore(ctx, name, content, mime)
+        } else {
+            writeLegacyDownload(name, content)
+        }
+        return "下载/$EXPORT_REL_DIR/$name"
+    }
+
+    private fun writeViaMediaStore(ctx: Context, name: String, content: String, mime: String) {
         val resolver = ctx.applicationContext.contentResolver
         val values = ContentValues().apply {
             put(MediaStore.Downloads.DISPLAY_NAME, name)
-            put(MediaStore.Downloads.MIME_TYPE, "text/plain")
+            put(MediaStore.Downloads.MIME_TYPE, mime)
             put(MediaStore.Downloads.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS + "/$EXPORT_REL_DIR")
             put(MediaStore.Downloads.IS_PENDING, 1)
         }

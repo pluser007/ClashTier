@@ -2,7 +2,7 @@
 
 **One Android VPN carrying both Clash (mihomo) and a ZeroTier network with a custom PLANET.**
 
-ClashTier merges the capabilities of a custom-PLANET ZeroTier Android client and the mihomo (Clash) proxy kernel into a single Android app: **one `VpnService`, one TUN**, giving the phone simultaneous access to both the Clash network and a ZeroTier network, with configurable priority when their address ranges overlap.
+ClashTier merges the capabilities of a custom-PLANET ZeroTier Android client and the mihomo (Clash) proxy kernel into a single Android app: **one `VpnService`, one TUN**, giving the phone simultaneous access to both the Clash network and a ZeroTier network, with configurable priority when their address ranges overlap. When no ZeroTier network is enabled, ClashTier automatically runs in **Clash-only mode** (no libzt node, SOCKS5 bridge, or ZT outbound is started).
 
 > Android allows only one active `VpnService` at a time, so running two VPN apps side by side is impossible. Instead, both networks are placed behind a single VPN data plane, and ClashTier controls which one wins for overlapping routes.
 
@@ -46,9 +46,9 @@ Algorithm details and test vectors live in `tools/reference_check.py`.
 - **Multiple Clash profiles** with switching, creation, deletion, subscription fetch, and scheduled auto-update (custom interval in minutes, 0 = off).
 - **Full YAML editor** with a dedicated scrollbar.
 - **Clash IPv6 and ZeroTier IPv6** independent toggles.
-- **Logging**: 4 levels (Info / Warning / Debug / Off), log export (merges `app.log` + `mihomo.log` into Downloads) and clear.
+- **Logging & settings transfer**: 4 levels (Info / Warning / Debug / Off), log export (merges `app.log` + `mihomo.log` into Downloads) and clear; settings export/import as JSON (profile metadata without YAML, ZT networks, PLANET/Moon, log level, route priority) under the same `Downloads/ClashTier/` folder.
 - **Bundled GEO data** (`geoip.metadb`, `geosite.dat`) with version-based upgrade override and periodic background auto-update.
-- **Experimental ZeroTier backend**: route ZT through mihomo's built-in `zerotier` outbound instead of libzt (toggle in the ZeroTier settings; reconnect required).
+- **Experimental ZeroTier backend**: route ZT through mihomo's built-in `zerotier` outbound instead of libzt (toggle in the ZeroTier settings; reconnect required). This backend is built into the main release and is no longer shipped as a separate experimental APK.
 
 ## Build
 

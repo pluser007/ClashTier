@@ -78,7 +78,8 @@ func Compose(profileYAML string, specJSON string) (string, error) {
 	if err := json.Unmarshal([]byte(specJSON), &spec); err != nil {
 		return "", fmt.Errorf("解析注入参数失败: %w", err)
 	}
-	if spec.ZtMihomo == nil && (spec.ZtSocksPort < 1 || spec.ZtSocksPort > 65535) {
+	// ZtSocksPort == 0 且未启用 ztMihomo：未配置 ZeroTier 网络，只使用 Clash（不注入 ZT 出站）
+	if spec.ZtMihomo == nil && (spec.ZtSocksPort < 0 || spec.ZtSocksPort > 65535) {
 		return "", fmt.Errorf("无效的 ZT SOCKS 端口: %d", spec.ZtSocksPort)
 	}
 	if spec.ZtMihomo != nil {
@@ -142,7 +143,7 @@ func Compose(profileYAML string, specJSON string) (string, error) {
 			}
 			proxies.Content = append(proxies.Content, mapNode(kv...))
 		}
-	} else {
+	} else if spec.ZtSocksPort > 0 {
 		proxy := mapNode(
 			"name", scalarNode(spec.ZtProxyName),
 			"type", scalarNode("socks5"),

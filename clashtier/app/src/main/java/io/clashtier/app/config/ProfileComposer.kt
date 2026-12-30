@@ -5,6 +5,7 @@ import io.clashtier.app.routing.ClashRuleScanner
 import io.clashtier.app.routing.Cidr
 import io.clashtier.app.routing.PriorityResolver
 import io.clashtier.app.routing.ResolvedPlan
+import io.clashtier.app.routing.RouteTarget
 import io.clashtier.app.routing.RoutingSettings
 import io.clashtier.app.routing.ZeroTierCidrSource
 import org.yaml.snakeyaml.DumperOptions
@@ -73,7 +74,11 @@ object ProfileComposer {
     private const val DEFAULT_FAKE_IP_RANGE = "198.18.0.1/16"
 
     fun compose(req: Request): Response {
-        require(req.ztMihomo != null || req.ztSocksPort in 1..65535) { "invalid ztSocksPort: ${req.ztSocksPort}" }
+        // ztSocksPort == 0 且未启用 ztMihomo：当前没有启用任何 ZeroTier 网络，只使用 Clash（不注入 ZT 出站/规则）
+        val clashOnly = req.ztMihomo == null && req.ztSocksPort == 0
+        require(req.ztMihomo != null || req.ztSocksPort == 0 || req.ztSocksPort in 1..65535) {
+            "invalid ztSocksPort: ${req.ztSocksPort}"
+        }
         val warnings = ArrayList<String>()
         val root = loadRoot(req.profileYaml)
 
@@ -101,13 +106,22 @@ object ProfileComposer {
                 usedNames.add(chosen)
                 netNames[net.networkId] = chosen
             }
-        } else {
+        } else if (!clashOnly) {
             ztProxyName = uniqueName(req.settings.ztProxyName, usedNames)
             if (ztProxyName != req.settings.ztProxyName) {
                 warnings.add("代理名 `${req.settings.ztProxyName}` 与现有配置冲突，已改用 `$ztProxyName`")
             }
+        } else {
+            ztProxyName = req.settings.ztProxyName
         }
-        val settings = req.settings.copy(ztProxyName = ztProxyName)
+        var settings = req.settings.copy(ztProxyName = ztProxyName)
+        if (clashOnly) {
+            val ztPolicies = settings.policies.count { it.enabled && it.target == RouteTarget.ZERO_TIER }
+            if (ztPolicies > 0) {
+                warnings.add("未配置 ZeroTier 网络，已忽略 $ztPolicies 条走 ZeroTier 的手动策略")
+                settings = settings.copy(policies = settings.policies.filter { it.target != RouteTarget.ZERO_TIER })
+            }
+        }
 
         // ---- 2. 扫描冲突 + 解析优先级 ----
         val existingRules = root["rules"].asList().mapNotNull { it?.toString() }
@@ -141,7 +155,7 @@ object ProfileComposer {
                 )
             }
             spec["ztMihomo"] = zt
-        } else {
+        } else if (req.ztSocksPort > 0) {
             spec["ztSocksPort"] = req.ztSocksPort
             spec["ztSocksUdp"] = true
         }
