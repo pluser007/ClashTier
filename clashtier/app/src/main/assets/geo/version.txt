@@ -1,0 +1,1 @@
+meta-rules-dat@release 2026-12-30 geoip.metadb=8595934 geosite.dat=4399553

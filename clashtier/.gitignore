@@ -1,0 +1,15 @@
+# 构建产物
+/build/
+/app/build/
+/local.properties
+*.iml
+.idea/
+.gradle/
+
+# 原生与 Go 依赖（由脚本生成）
+/third_party/mihomo/
+/third_party/libzt/
+/third_party/.build-libzt/
+/core/libclash.h
+/app/src/main/jniLibs/
+/app/.cxx/

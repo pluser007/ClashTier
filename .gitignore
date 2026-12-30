@@ -1,0 +1,25 @@
+# Gradle / Android build outputs
+.gradle/
+build/
+*/build/
+local.properties
+*.apk
+*.aab
+*.idsig
+*.iml
+.idea/
+.vscode/
+
+# Third-party sources & generated native libs (fetched/built by scripts)
+clashtier/third_party/mihomo/
+clashtier/third_party/libzt/
+clashtier/third_party/.build-libzt/
+clashtier/app/src/main/jniLibs/
+clashtier/app/.cxx/
+clashtier/core/libclash.h
+
+# IDE / OS
+*.swp
+*~
+.DS_Store
+Thumbs.db
