@@ -2,6 +2,24 @@
 
 All notable changes to ClashTier are documented in this file.
 
+## 1.0.6
+
+- **Fixed UDP on the experimental ZeroTier backend**: `ProfileComposer.compose` now sets `ztSocksUdp = true` for both ZT backends (previously only the libzt/socks5 branch did), so the mihomo built-in `zerotier` outbound is generated with `udp: true`. Without this, mihomo skipped the outbound for UDP traffic (falling through to `MATCH,DIRECT`), breaking UDP-based apps inside the ZeroTier network (e.g. Moonlight stuck at "control stream establishment (error 11) / UDP 47999") while TCP worked. Added assertions in `ProfileComposerTest`.
+- **Tests**: Kotlin 61/61 and Go 7/7 passing.
+
+## 1.0.5
+
+- **Multi-client automatic WebDAV sync**: added auto-sync toggle and interval (1–1440 min, default 15), content fingerprints and chunked three-way merge (`SyncMerge`) so multiple devices sharing the same WebDAV file and sync password stay in sync automatically; local changes are pushed, remote updates pulled, and simultaneous edits merged block by block (local wins on conflicts). `SettingsSync.tick` is called from the foreground UI and the VPN auto-update loop; manual upload/restore are retained.
+
+## 1.0.4
+
+- **WebDAV encrypted cloud sync**: settings can be encrypted client-side (`SyncCrypto`: PBKDF2-HMAC-SHA256 with random salt, AES-256-GCM with random IV, AAD-bound header) and uploaded/restored via WebDAV (`WebDavClient` with Basic auth and automatic MKCOL). `WebDavConfig` (URL, username, password, sync password) is stored locally only and excluded from exports.
+- **UI**: swapped the home-screen order of "Route Priority" and "Logs & Settings"; unified sub-page headers with a larger back button.
+
+## 1.0.3
+
+- **Settings export/import includes the per-app proxy list**: `apps.bypassPackages` is exported (trimmed, deduplicated; empty = all apps) and restored on import; missing `apps` section preserves the local list.
+
 ## 1.0.2
 
 - **Clash-only mode**: when no ZeroTier network is enabled, `VpnService` skips PLANET/libzt/SOCKS5 bridge and the experimental ZT outbound, clears the ZT status card, and composes a Clash-only profile (`ztSocksPort=0`, `ztMihomo=null`); `ProfileComposer` filters manual policies targeting ZeroTier, and the Go `core/profile` override allows `ztSocksPort==0` without adding a socks5 outbound.

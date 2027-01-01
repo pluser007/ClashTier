@@ -46,9 +46,10 @@ Algorithm details and test vectors live in `tools/reference_check.py`.
 - **Multiple Clash profiles** with switching, creation, deletion, subscription fetch, and scheduled auto-update (custom interval in minutes, 0 = off).
 - **Full YAML editor** with a dedicated scrollbar.
 - **Clash IPv6 and ZeroTier IPv6** independent toggles.
-- **Logging & settings transfer**: 4 levels (Info / Warning / Debug / Off), log export (merges `app.log` + `mihomo.log` into Downloads) and clear; settings export/import as JSON (profile metadata without YAML, ZT networks, PLANET/Moon, log level, route priority) under the same `Downloads/ClashTier/` folder.
+- **Logging & settings transfer**: 4 levels (Info / Warning / Debug / Off), log export (merges `app.log` + `mihomo.log` into Downloads) and clear; settings export/import as JSON (profile metadata without YAML, ZT networks, PLANET/Moon, log level, route priority, per-app proxy list) under the same `Downloads/ClashTier/` folder.
+- **WebDAV encrypted cloud sync**: settings can be encrypted client-side (PBKDF2-HMAC-SHA256 + AES-256-GCM) and uploaded to / restored from a WebDAV file. Optional automatic sync (toggle + interval 1–1440 min) keeps multiple clients in sync via chunked three-way merge; manual upload/restore are also available. WebDAV URL, credentials and sync password are stored locally only and never included in exports.
 - **Bundled GEO data** (`geoip.metadb`, `geosite.dat`) with version-based upgrade override and periodic background auto-update.
-- **Experimental ZeroTier backend**: route ZT through mihomo's built-in `zerotier` outbound instead of libzt (toggle in the ZeroTier settings; reconnect required). This backend is built into the main release and is no longer shipped as a separate experimental APK.
+- **Experimental ZeroTier backend**: route ZT through mihomo's built-in `zerotier` outbound instead of libzt (toggle in the ZeroTier settings; reconnect required). This backend is built into the main release and is no longer shipped as a separate experimental APK. Both ZT backends set `udp: true` on their outbound (fixed in 1.0.6).
 
 ## Build
 

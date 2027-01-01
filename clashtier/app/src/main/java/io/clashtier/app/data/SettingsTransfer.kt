@@ -21,10 +21,12 @@ import java.util.Locale
  *  - Clash：配置列表（id/名称/订阅地址/更新时间/fetchedAt）、当前配置、自动更新间隔（**不含 YAML 正文**）；
  *  - ZeroTier：网络列表（ID/名称/启用/DNS 服务器与域名后缀）、Moon、是否使用自定义 PLANET 及 PLANET 文件字节（Base64）；
  *  - 日志选项（日志级别）；
- *  - 路由优先级配置（默认优先级、ZT 代理名、手动策略）。
+ *  - 路由优先级配置（默认优先级、ZT 代理名、手动策略）；
+ *  - 分应用代理名单（`apps.bypassPackages`：走 ClashTier 的应用包名列表，空列表 = 所有应用）。
  *
- * 导入时按上面四块替换；Clash 配置的 YAML 不会被文件覆盖：同 id/同名配置保留本地 YAML，
- * 新增配置使用内置默认 YAML（填写了订阅地址的可随后「拉取并保存」）。
+ * 导入时按上面各块替换；Clash 配置的 YAML 不会被文件覆盖：同 id/同名配置保留本地 YAML，
+ * 新增配置使用内置默认 YAML（填写了订阅地址的可随后「拉取并保存」）；
+ * 旧版设置文件没有 `apps` 段时（或该段缺失），应用名单保持本地不变。
  *
  * 编码手写 JSON、解码用 SnakeYAML（JSON 是 YAML 子集），纯 Kotlin 可在 JVM 单测直接运行。
  */
@@ -56,6 +58,8 @@ object SettingsTransfer {
         val zt: BackupZt? = null,
         val logLevel: String? = null,
         val routing: RoutingSettings? = null,
+        /** 分应用代理名单（包名）；null = 文件未包含该段，导入时保持本地不变 */
+        val bypassPackages: List<String>? = null,
     )
 
     data class ImportOutcome(val state: AppState, val summary: String)
@@ -65,11 +69,22 @@ object SettingsTransfer {
 
     // ---------------------------------------------------------------- encode
 
-    fun encode(state: AppState, planetBytes: ByteArray?, now: Long = System.currentTimeMillis()): String {
+    /**
+     * 生成设置 JSON。
+     * [syncMeta] 非空时写入顶层 `sync` 段（1.0.5：仅用于 WebDAV 同步的版本号/来源设备元数据，
+     * 导出文件不带该段；[decode] 不解析它，由 SettingsSync 单独读取）。
+     */
+    fun encode(
+        state: AppState,
+        planetBytes: ByteArray?,
+        now: Long = System.currentTimeMillis(),
+        syncMeta: Map<String, Any?>? = null,
+    ): String {
         val root = LinkedHashMap<String, Any?>()
         root["format"] = FORMAT
         root["version"] = FORMAT_VERSION
         root["exportedAt"] = now
+        if (syncMeta != null) root["sync"] = syncMeta
 
         root["clash"] = linkedMapOf(
             "activeProfileId" to state.activeProfileId,
@@ -123,6 +138,9 @@ object SettingsTransfer {
                     "note" to p.note,
                 )
             },
+        )
+        root["apps"] = linkedMapOf(
+            "bypassPackages" to state.bypassPackages.map { it.trim() }.filter { it.isNotEmpty() }.distinct(),
         )
         return toJson(root, pretty = true) + "\n"
     }
@@ -233,7 +251,24 @@ object SettingsTransfer {
             )
         }
 
-        return Backup(profiles, activeId, autoMinutes, zt, logLevel, routing)
+        // ---- 分应用代理名单（apps.bypassPackages）----
+        var bypassPackages: List<String>? = null
+        rootMap["apps"]?.let { section ->
+            val a = section as? Map<*, *> ?: error("设置文件 apps 段格式错误")
+            if (a.containsKey("bypassPackages")) {
+                bypassPackages = stringList(a["bypassPackages"]).distinct()
+            }
+        }
+
+        return Backup(profiles, activeId, autoMinutes, zt, logLevel, routing, bypassPackages)
+    }
+
+    // ---------------------------------------------------------------- sync metadata
+
+    /** 读取设置 JSON 顶层的 `sync` 元数据段（1.0.5 同步专用）；没有或格式不对返回 null */
+    fun readSyncMeta(text: String): Map<*, *>? {
+        val root = runCatching { parseMap(text) }.getOrNull() ?: return null
+        return root["sync"] as? Map<*, *>
     }
 
     // ---------------------------------------------------------------- apply
@@ -273,6 +308,7 @@ object SettingsTransfer {
         }
         backup.logLevel?.let { out = out.copy(logLevel = SettingsStore.normalizeLogLevel(it)) }
         backup.routing?.let { out = out.copy(routing = it) }
+        backup.bypassPackages?.let { out = out.copy(bypassPackages = it.distinct()) }
         return out
     }
 
@@ -287,8 +323,11 @@ object SettingsTransfer {
     }
 
     /** 解析并应用导入文本；自定义 PLANET 有内容时一并写入 filesDir/planet.custom */
-    fun importText(ctx: Context, current: AppState, text: String): ImportOutcome {
-        val backup = decode(text)
+    fun importText(ctx: Context, current: AppState, text: String): ImportOutcome =
+        applyBackup(ctx, current, decode(text))
+
+    /** 应用已解码的备份（导入设置与 WebDAV 下载恢复共用） */
+    fun applyBackup(ctx: Context, current: AppState, backup: Backup): ImportOutcome {
         val store = SettingsStore(ctx)
         val z = backup.zt
         if (z != null && z.useCustomPlanet && z.planetBytes != null) {
@@ -307,6 +346,9 @@ object SettingsTransfer {
         }
         notes.add("日志级别 ${SettingsStore.logLevelLabel(applied.logLevel)}")
         backup.routing?.let { notes.add("路由策略 ${it.policies.size} 条") }
+        backup.bypassPackages?.let {
+            notes.add(if (it.isEmpty()) "应用名单：未选择（所有应用）" else "应用名单 ${it.size} 个")
+        }
         return ImportOutcome(applied, notes.joinToString("，"))
     }
 

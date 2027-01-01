@@ -44,6 +44,7 @@ class SettingsTransferTest {
             ztProxyName = "MyZT",
         ),
         logLevel = "debug",
+        bypassPackages = listOf("com.example.a", "com.example.b", "com.example.a"),
     )
 
     private fun planet(): ByteArray = ByteArray(128).also { it[0] = 0x01 }
@@ -124,6 +125,31 @@ class SettingsTransferTest {
         assertEquals("备注", out.routing.policies[0].note)
         assertNull(out.routing.policies[1].clashTarget)
         assertFalse(out.routing.policies[1].enabled)
+        // 分应用名单去重后原样恢复
+        assertEquals(listOf("com.example.a", "com.example.b"), out.bypassPackages)
+    }
+
+    @Test
+    fun missingAppsSectionKeepsLocalBypassList() {
+        val current = AppState(bypassPackages = listOf("com.local.keep"))
+        // 旧版设置文件（没有 apps 段）
+        val legacy = """{"format":"clashtier-settings","version":1,"clash":{"profiles":[{"id":"a","name":"A"}]}}"""
+        val backup = SettingsTransfer.decode(legacy)
+        assertNull(backup.bypassPackages)
+        val out = SettingsTransfer.apply(current, backup, localPlanetAvailable = false)
+        assertEquals(listOf("com.local.keep"), out.bypassPackages)
+
+        // 明确导出空名单 = 所有应用，导入后清空本地名单；新增包名按导出内容替换
+        val emptyBackup = SettingsTransfer.decode(
+            SettingsTransfer.encode(AppState(profiles = current.profiles), planetBytes = null, now = 3000L)
+        )
+        assertEquals(emptyList<String>(), emptyBackup.bypassPackages)
+        assertEquals(emptyList<String>(), SettingsTransfer.apply(current, emptyBackup, localPlanetAvailable = false).bypassPackages)
+
+        val replaced = SettingsTransfer.decode(
+            SettingsTransfer.encode(AppState(profiles = current.profiles, bypassPackages = listOf("com.new.app")), planetBytes = null, now = 3001L)
+        )
+        assertEquals(listOf("com.new.app"), SettingsTransfer.apply(current, replaced, localPlanetAvailable = false).bypassPackages)
     }
 
     @Test

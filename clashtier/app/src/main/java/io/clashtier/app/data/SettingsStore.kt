@@ -24,6 +24,23 @@ class SettingsStore(context: Context) {
         prefs.edit().putString(KEY_STATE, encode(state).toString()).apply()
     }
 
+    // ---------------------------------------------------------------- 云同步本地辅助数据（1.0.5）
+
+    /** 最近一次同步成功时的设置基线（明文 JSON，仅本机保存，用于多端冲突三方合并） */
+    fun loadSyncBase(): String = prefs.getString(KEY_SYNC_BASE, "").orEmpty()
+
+    fun saveSyncBase(json: String) {
+        prefs.edit().putString(KEY_SYNC_BASE, json).apply()
+    }
+
+    /** 本机安装标识（随机生成，随同步数据上报，仅用于在云端元数据里区分来源设备） */
+    fun deviceId(): String {
+        prefs.getString(KEY_DEVICE_ID, null)?.takeIf { it.isNotBlank() }?.let { return it }
+        val id = java.util.UUID.randomUUID().toString().replace("-", "").take(16)
+        prefs.edit().putString(KEY_DEVICE_ID, id).apply()
+        return id
+    }
+
     // ---------------------------------------------------------------- PLANET
 
     fun planetFile(): File = File(appContext.filesDir, "planet.custom")
@@ -84,6 +101,21 @@ class SettingsStore(context: Context) {
             })
         })
         put("bypassPackages", JSONArray(s.bypassPackages))
+        put("webDav", JSONObject().apply {
+            put("url", s.webDav.url)
+            put("username", s.webDav.username)
+            put("password", s.webDav.password)
+            put("syncPassword", s.webDav.syncPassword)
+            put("lastSyncAt", s.webDav.lastSyncAt)
+            put("autoSync", s.webDav.autoSync)
+            put("syncIntervalMinutes", s.webDav.syncIntervalMinutes)
+            put("syncedRev", s.webDav.syncedRev)
+            put("baseFingerprint", s.webDav.baseFingerprint)
+            put("remoteFingerprint", s.webDav.remoteFingerprint)
+            put("lastAttemptAt", s.webDav.lastAttemptAt)
+            put("lastSyncOk", s.webDav.lastSyncOk)
+            put("lastSyncMessage", s.webDav.lastSyncMessage)
+        })
         put("routing", JSONObject().apply {
             put("defaultPriority", s.routing.defaultPriority.name)
             put("ztProxyName", s.routing.ztProxyName)
@@ -198,6 +230,25 @@ class SettingsStore(context: Context) {
             ztMihomo = o.optBoolean("ztMihomo", false),
             logLevel = normalizeLogLevel(o.optString("logLevel", "info")),
             bypassPackages = o.optJSONArray("bypassPackages").strings(),
+            webDav = o.optJSONObject("webDav")?.let { w ->
+                WebDavConfig(
+                    url = w.optString("url"),
+                    username = w.optString("username"),
+                    password = w.optString("password"),
+                    syncPassword = w.optString("syncPassword"),
+                    lastSyncAt = w.optLong("lastSyncAt", 0L),
+                    autoSync = w.optBoolean("autoSync", false),
+                    syncIntervalMinutes = WebDavConfig.normalizeInterval(
+                        w.optInt("syncIntervalMinutes", WebDavConfig.DEFAULT_SYNC_INTERVAL_MINUTES)
+                    ),
+                    syncedRev = w.optInt("syncedRev", 0).coerceAtLeast(0),
+                    baseFingerprint = w.optString("baseFingerprint"),
+                    remoteFingerprint = w.optString("remoteFingerprint"),
+                    lastAttemptAt = w.optLong("lastAttemptAt", 0L),
+                    lastSyncOk = w.optBoolean("lastSyncOk", true),
+                    lastSyncMessage = w.optString("lastSyncMessage"),
+                )
+            } ?: WebDavConfig(),
         )
     }
 
@@ -214,6 +265,8 @@ class SettingsStore(context: Context) {
     companion object {
         const val PREFS = "clashtier"
         const val KEY_STATE = "state_v1"
+        const val KEY_SYNC_BASE = "sync_base_v1"
+        const val KEY_DEVICE_ID = "device_id_v1"
 
         const val LOG_INFO = "info"
         const val LOG_WARNING = "warning"

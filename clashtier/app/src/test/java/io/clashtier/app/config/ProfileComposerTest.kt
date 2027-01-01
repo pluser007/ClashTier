@@ -187,6 +187,9 @@ class ProfileComposerTest {
         )
         val spec = parse(res.specJson)
         assertNull(spec["ztSocksPort"])
+        // 1.0.6：mihomo 后端也必须携带 ztSocksUdp=true，否则 zerotier 出站会写成 udp: false，
+        // mihomo 对 UDP 会跳过该出站（Moonlight UDP 47999 等全部落到 DIRECT）
+        assertEquals(true, spec["ztSocksUdp"])
         val zt = spec["ztMihomo"] as Map<*, *>
         assertEquals("/data/planet.custom", zt["planet"])
         val orbit = zt["orbit"] as List<*>

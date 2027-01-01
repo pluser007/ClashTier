@@ -77,6 +77,8 @@ import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -87,8 +89,11 @@ import io.clashtier.app.data.ClashProfile
 import io.clashtier.app.data.MoonConfig
 import io.clashtier.app.data.ProfileFetcher
 import io.clashtier.app.data.ProfileUpdater
+import io.clashtier.app.data.SettingsSync
 import io.clashtier.app.data.SettingsStore
 import io.clashtier.app.data.SettingsTransfer
+import io.clashtier.app.data.WebDavClient
+import io.clashtier.app.data.WebDavConfig
 import io.clashtier.app.data.ZtNetworkConfig
 import io.clashtier.app.routing.MatchKind
 import io.clashtier.app.routing.PolicyRule
@@ -154,10 +159,11 @@ private fun HomeScreen() {
         onDispose { prefs.unregisterOnSharedPreferenceChangeListener(listener) }
     }
 
-    // App 在前台时也做订阅定时检查（VPN 服务里另有一份 20s 检查）
+    // App 在前台时也做订阅定时检查与云同步检查（VPN 服务里另有一份 20s 检查）
     LaunchedEffect(store) {
         while (true) {
             runCatching { withContext(Dispatchers.IO) { ProfileUpdater.tick(ctx) } }
+            runCatching { withContext(Dispatchers.IO) { SettingsSync.tick(ctx) } }
             delay(20_000)
         }
     }
@@ -287,7 +293,7 @@ private fun HomeScreen() {
             Text(it, color = MaterialTheme.colorScheme.tertiary, style = MaterialTheme.typography.bodySmall)
         }
 
-        // 入口按钮：分应用代理 / Clash 配置 / ZeroTier 网络 / 日志选项 / 路由优先级
+        // 入口按钮：分应用代理 / Clash 配置 / ZeroTier 网络 / 路由优先级 / 日志和配置（1.0.4 交换后两者顺序）
         val enabledZt = state.ztNetworks.count { it.enabled }
         EntryCard(
             title = "分应用代理",
@@ -314,17 +320,17 @@ private fun HomeScreen() {
             onClick = { screen = HomeScreenId.ZEROTIER },
         )
         EntryCard(
-            title = "日志和配置",
-            summary = "日志级别：${SettingsStore.logLevelLabel(state.logLevel)} · 设置导入导出 · 文件导出到 下载/ClashTier/",
-            buttonText = "打开",
-            onClick = { screen = HomeScreenId.LOGS },
-        )
-        EntryCard(
             title = "路由优先级",
             summary = "冲突默认：优先走 " + (if (state.routing.defaultPriority == RouteTarget.ZERO_TIER) "ZeroTier" else "Clash") +
                 " · 手动策略 ${state.routing.policies.size} 条",
             buttonText = "设置",
             onClick = { screen = HomeScreenId.PRIORITY },
+        )
+        EntryCard(
+            title = "日志和配置",
+            summary = "日志级别：${SettingsStore.logLevelLabel(state.logLevel)} · 设置导入导出 / WebDAV 云同步 · 文件导出到 下载/ClashTier/",
+            buttonText = "打开",
+            onClick = { screen = HomeScreenId.LOGS },
         )
 
         // 注入冲突与注入规则面板
@@ -742,11 +748,20 @@ private fun EntryCard(title: String, summary: String, buttonText: String, onClic
     }
 }
 
+/** 子页面返回按钮：按钮样式 + 较大字号（1.0.4） */
+@Composable
+private fun BackButton(onClick: () -> Unit) {
+    OutlinedButton(onClick = onClick) {
+        Text("← 返回", fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
+    }
+}
+
 /** 子页面标题栏：返回按钮 + 页面标题 */
 @Composable
 private fun PageHeader(title: String, onBack: () -> Unit) {
     Row(verticalAlignment = Alignment.CenterVertically) {
-        TextButton(onClick = onBack) { Text("← 返回") }
+        BackButton(onBack)
+        Spacer(Modifier.width(8.dp))
         Text(title, style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
     }
 }
@@ -1187,6 +1202,18 @@ private fun LogScreen(
     var statusOk by remember { mutableStateOf(false) }
     var settingsStatus by remember { mutableStateOf<String?>(null) }
     var settingsOk by remember { mutableStateOf(false) }
+    // WebDAV 云同步（1.0.4，1.0.5 加入自动同步）
+    var wdUrl by remember { mutableStateOf(state.webDav.url) }
+    var wdUser by remember { mutableStateOf(state.webDav.username) }
+    var wdPass by remember { mutableStateOf(state.webDav.password) }
+    var syncPass by remember { mutableStateOf(state.webDav.syncPassword) }
+    var autoSyncOn by remember(state.webDav.autoSync) { mutableStateOf(state.webDav.autoSync) }
+    var autoIntervalText by remember(state.webDav.syncIntervalMinutes) {
+        mutableStateOf(state.webDav.syncIntervalMinutes.toString())
+    }
+    var syncStatus by remember { mutableStateOf<String?>(null) }
+    var syncOk by remember { mutableStateOf(false) }
+    var syncing by remember { mutableStateOf(false) }
     BackHandler { onBack() }
 
     LaunchedEffect(tick) {
@@ -1301,6 +1328,167 @@ private fun LogScreen(
         }
     }
 
+    fun currentWebDav(): WebDavConfig = state.webDav.copy(
+        url = wdUrl.trim(),
+        username = wdUser.trim(),
+        password = wdPass,
+        syncPassword = syncPass,
+    )
+
+    /** 校验并保存连接信息；失败时把原因写到同步状态行。[requireUrl]=false 时允许地址为空（仅关闭自动同步用） */
+    fun persistWebDav(cfg: WebDavConfig, requireUrl: Boolean = true): Boolean {
+        return try {
+            val url = if (cfg.url.isBlank() && !requireUrl) "" else WebDavClient.validateUrl(cfg.url)
+            onState(state.copy(webDav = cfg.copy(url = url)))
+            true
+        } catch (e: Exception) {
+            syncOk = false
+            syncStatus = e.message ?: "WebDAV 地址无效"
+            onMessage(syncStatus ?: "WebDAV 地址无效")
+            false
+        }
+    }
+
+    fun doSaveWebDav() {
+        if (busy) return
+        val cfg = currentWebDav()
+        if (!persistWebDav(cfg)) return
+        syncOk = true
+        syncStatus = if (cfg.syncPassword.isBlank()) "连接信息已保存（同步密码为空，同步前请填写）" else "连接信息已保存"
+        onMessage("WebDAV 连接信息已保存")
+    }
+
+    /** 保存自动同步开关与间隔（1.0.5）；连接地址或同步密码变化时重置同步基线（下次按新云端文件重新同步） */
+    fun doSaveAutoSync() {
+        if (busy) return
+        val interval = autoIntervalText.trim().toIntOrNull()
+        if (interval == null || interval < WebDavConfig.MIN_SYNC_INTERVAL_MINUTES || interval > WebDavConfig.MAX_SYNC_INTERVAL_MINUTES) {
+            syncOk = false
+            syncStatus = "同步间隔请输入 ${WebDavConfig.MIN_SYNC_INTERVAL_MINUTES}~${WebDavConfig.MAX_SYNC_INTERVAL_MINUTES} 的整数（分钟）"
+            onMessage(syncStatus ?: "同步间隔无效")
+            return
+        }
+        var cfg = currentWebDav().copy(autoSync = autoSyncOn, syncIntervalMinutes = interval)
+        if (cfg.autoSync && (cfg.url.isBlank() || cfg.syncPassword.isBlank())) {
+            syncOk = false
+            syncStatus = "开启自动同步前请先填写 WebDAV 地址与同步密码"
+            onMessage(syncStatus ?: "请先填写 WebDAV 地址与同步密码")
+            return
+        }
+        if (cfg.url.isBlank() && !cfg.autoSync && state.webDav.url.isBlank()) {
+            // 从未配置地址、只是保持自动同步关闭：直接保存，不做地址校验
+            persistWebDav(cfg, requireUrl = false)
+            syncOk = true
+            syncStatus = "自动同步已关闭"
+            onMessage("自动同步已关闭")
+            return
+        }
+        if (!persistWebDav(cfg)) return
+        val old = state.webDav
+        val identityChanged = cfg.url.trim() != old.url || cfg.syncPassword != old.syncPassword
+        if (identityChanged) {
+            cfg = cfg.copy(
+                syncedRev = 0,
+                baseFingerprint = "",
+                remoteFingerprint = "",
+                lastSyncAt = 0L,
+                lastAttemptAt = 0L,
+                lastSyncOk = true,
+                lastSyncMessage = "",
+            )
+            onState(state.copy(webDav = cfg))
+            scope.launch { withContext(Dispatchers.IO) { runCatching { SettingsStore(ctx).saveSyncBase("") } } }
+        } else if (cfg.autoSync && (old.lastAttemptAt == 0L || cfg.syncIntervalMinutes != old.syncIntervalMinutes)) {
+            // 开启/重新保存间隔后尽快触发一次检查
+            cfg = cfg.copy(lastAttemptAt = 0L)
+            onState(state.copy(webDav = cfg))
+        }
+        syncOk = true
+        syncStatus = if (cfg.autoSync) {
+            "自动同步已开启：每 ${cfg.syncIntervalMinutes} 分钟检查一次" + if (identityChanged) "（地址或同步密码已变化，将按新云端文件重新同步）" else ""
+        } else {
+            "自动同步已关闭（手动上传/恢复仍可使用）"
+        }
+        onMessage(syncStatus ?: "自动同步设置已保存")
+        if (cfg.autoSync) {
+            scope.launch {
+                val report = withContext(Dispatchers.IO) { runCatching { SettingsSync.tick(ctx) }.getOrNull() }
+                if (report != null && report.attempted) {
+                    syncOk = report.ok
+                    syncStatus = report.message
+                }
+            }
+        }
+    }
+
+    fun doSyncUpload() {
+        if (busy || syncing) return
+        val cfg = currentWebDav()
+        if (!persistWebDav(cfg)) return
+        if (cfg.syncPassword.isBlank()) {
+            syncOk = false
+            syncStatus = "请先设置同步密码（用于加密云端数据）"
+            onMessage(syncStatus ?: "请先设置同步密码")
+            return
+        }
+        busy = true
+        syncing = true
+        syncOk = false
+        syncStatus = "正在加密并上传到 WebDAV…"
+        scope.launch {
+            val result = withContext(Dispatchers.IO) { runCatching { SettingsSync.upload(ctx, state, cfg) } }
+            busy = false
+            syncing = false
+            result.fold(
+                onSuccess = { next ->
+                    onState(next)
+                    syncOk = true
+                    syncStatus = "上传成功：${next.webDav.lastSyncMessage}（${formatTime(next.webDav.lastSyncAt)}）"
+                    onMessage("设置已加密上传到 WebDAV")
+                },
+                onFailure = { e ->
+                    syncOk = false
+                    syncStatus = "上传失败：${e.message ?: e.javaClass.simpleName}"
+                    onMessage(syncStatus ?: "上传失败")
+                },
+            )
+        }
+    }
+
+    fun doSyncDownload() {
+        if (busy || syncing) return
+        val cfg = currentWebDav()
+        if (!persistWebDav(cfg)) return
+        if (cfg.syncPassword.isBlank()) {
+            syncOk = false
+            syncStatus = "请先设置同步密码（用于解密云端数据）"
+            onMessage(syncStatus ?: "请先设置同步密码")
+            return
+        }
+        busy = true
+        syncing = true
+        syncOk = false
+        syncStatus = "正在从 WebDAV 下载并解密…"
+        scope.launch {
+            val result = withContext(Dispatchers.IO) { runCatching { SettingsSync.download(ctx, state, cfg) } }
+            busy = false
+            syncing = false
+            result.fold(
+                onSuccess = { outcome ->
+                    onState(outcome.state)
+                    syncOk = true
+                    syncStatus = "恢复成功（${formatTime(outcome.state.webDav.lastSyncAt)}）：${outcome.summary}"
+                    onMessage("已从 WebDAV 恢复设置")
+                },
+                onFailure = { e ->
+                    syncOk = false
+                    syncStatus = "恢复失败：${e.message ?: e.javaClass.simpleName}"
+                    onMessage(syncStatus ?: "恢复失败")
+                },
+            )
+        }
+    }
+
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -1404,14 +1592,130 @@ private fun LogScreen(
                 )
             }
             Text(
-                "导出内容：Clash 配置列表（仅名称/订阅地址/更新时间等，不含 YAML 正文）、当前配置与自动更新间隔；ZeroTier 网络 ID / DNS / Moon / 自定义 PLANET；日志级别；路由优先级配置。" +
+                "导出内容：Clash 配置列表（仅名称/订阅地址/更新时间等，不含 YAML 正文）、当前配置与自动更新间隔；ZeroTier 网络 ID / DNS / Moon / 自定义 PLANET；日志级别；路由优先级配置；分应用代理名单（走 ClashTier 的应用包名列表）。" +
                     "文件为 JSON，导出到 手机存储/下载/ClashTier/ClashTier-settings-日期-时间.json；导入时选择之前导出的 JSON 文件。",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
             Text(
                 "导入规则：按导出内容替换上述设置。Clash 配置列表按导入文件替换，YAML 不导出也不覆盖——同 id/同名配置保留本地 YAML，新配置使用内置默认 YAML（可随后「拉取并保存」订阅）；" +
-                    "自定义 PLANET 文件随设置一并保存，导入文件未带且本地不存在时会关闭自定义 PLANET。",
+                    "自定义 PLANET 文件随设置一并保存，导入文件未带且本地不存在时会关闭自定义 PLANET；分应用名单按导出内容替换（空名单 = 所有应用走 ClashTier，旧版设置文件不含该段时保持本地不变）。",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+        SectionCard("WebDAV 云同步") {
+            OutlinedTextField(
+                value = wdUrl,
+                onValueChange = { wdUrl = it },
+                label = { FieldLabel("WebDAV 地址（完整文件地址）") },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth().height(FieldHeight),
+            )
+            OutlinedTextField(
+                value = wdUser,
+                onValueChange = { wdUser = it },
+                label = { FieldLabel("用户名") },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth().height(FieldHeight),
+            )
+            OutlinedTextField(
+                value = wdPass,
+                onValueChange = { wdPass = it },
+                label = { FieldLabel("密码（WebDAV 登录密码）") },
+                singleLine = true,
+                visualTransformation = PasswordVisualTransformation(),
+                modifier = Modifier.fillMaxWidth().height(FieldHeight),
+            )
+            OutlinedTextField(
+                value = syncPass,
+                onValueChange = { syncPass = it },
+                label = { FieldLabel("同步密码（自行设定，用于加密/解密）") },
+                singleLine = true,
+                visualTransformation = PasswordVisualTransformation(),
+                modifier = Modifier.fillMaxWidth().height(FieldHeight),
+            )
+            Text(
+                "地址示例：https://dav.example.com/dav/ClashTier/clashtier-sync.json（写到具体文件名；父目录不存在时会尝试自动创建）。" +
+                    "同步内容与「导出设置」完全相同，上传前用同步密码加密（PBKDF2-HMAC-SHA256 120,000 次 + AES-256-GCM），云端只保存密文。",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            // 自动同步（1.0.5）：开关 + 间隔，多台客户端填同一个 WebDAV 文件地址与同步密码即可自动保持一致
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("自动同步", style = MaterialTheme.typography.bodyMedium)
+                Switch(checked = autoSyncOn, onCheckedChange = { autoSyncOn = it })
+                Text(
+                    if (autoSyncOn) "已开启" else "已关闭",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedTextField(
+                    value = autoIntervalText,
+                    onValueChange = { autoIntervalText = it },
+                    label = {
+                        FieldLabel(
+                            "同步间隔（分钟，${WebDavConfig.MIN_SYNC_INTERVAL_MINUTES}~${WebDavConfig.MAX_SYNC_INTERVAL_MINUTES}）"
+                        )
+                    },
+                    singleLine = true,
+                    modifier = Modifier.weight(1f).height(FieldHeight),
+                    textStyle = MaterialTheme.typography.bodySmall,
+                )
+                Button(enabled = !busy, onClick = { doSaveAutoSync() }) { Text("保存同步设置") }
+            }
+            val nextSyncAt = SettingsSync.nextDueAt(state)
+            val autoNextText = when {
+                !state.webDav.autoSync -> "自动同步已关闭"
+                state.webDav.url.isBlank() || state.webDav.syncPassword.isBlank() -> "未配置完整（需要 WebDAV 地址与同步密码）"
+                state.webDav.lastAttemptAt <= 0L || nextSyncAt <= 0L -> "即将同步"
+                nextSyncAt <= System.currentTimeMillis() -> "即将同步"
+                else -> formatTime(nextSyncAt)
+            }
+            Text(
+                "自动同步状态：" + (if (state.webDav.autoSync) "已开启（每 ${state.webDav.syncIntervalMinutes} 分钟）" else "已关闭") +
+                    " · 下次自动同步：$autoNextText",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            if (state.webDav.lastSyncMessage.isNotBlank()) {
+                Text(
+                    "最近同步（${formatTime(state.webDav.lastAttemptAt)}）：${state.webDav.lastSyncMessage}",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = if (state.webDav.lastSyncOk) Color(0xFF1B7F3B) else MaterialTheme.colorScheme.error,
+                )
+            }
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedButton(enabled = !busy, onClick = { doSaveWebDav() }) { Text("保存连接信息") }
+            }
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Button(enabled = !busy, onClick = { doSyncUpload() }) { Text(if (syncing) "同步中…" else "手动上传到云端") }
+                OutlinedButton(enabled = !busy, onClick = { doSyncDownload() }) { Text("手动从云端恢复") }
+            }
+            syncStatus?.let {
+                Text(
+                    it,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = if (syncOk) Color(0xFF1B7F3B) else MaterialTheme.colorScheme.error,
+                )
+            }
+            val lastSyncText = "上次同步：" + (if (state.webDav.lastSyncAt > 0) formatTime(state.webDav.lastSyncAt) else "从未同步") +
+                (if (state.webDav.syncedRev > 0) " · 云端版本 v${state.webDav.syncedRev}" else "")
+            Text(
+                lastSyncText,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Text(
+                "说明：WebDAV 地址、用户名、密码和同步密码只保存在本机，不随设置导出或上传；" +
+                    "多台客户端填写同一个 WebDAV 文件地址和相同的同步密码，开启「自动同步」后会按间隔自动保持一致：" +
+                    "本机有改动就上传，云端有更新就拉取，两端同时改动则按分块三方合并（Clash 配置、自动更新间隔、ZeroTier、日志级别、路由优先级、分应用名单各自判断），" +
+                    "同一项两端改得不同时保留本机改动并在结果里注明。" +
+                    "自动同步在 App 打开或 VPN 连接期间每 20 秒检查一次、到间隔才执行；App 未打开且 VPN 未连接时不会后台联网。" +
+                    "首次开启（或更换地址/同步密码）时以云端文件为准；「手动上传/手动恢复」仍可强制用本机覆盖云端或反向覆盖本机。" +
+                    "同步密码遗忘后云端旧文件无法解密，可重新设定同步密码后再上传覆盖。",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
@@ -1675,7 +1979,8 @@ private fun YamlScreen(
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            TextButton(onClick = onBack) { Text("← 返回") }
+            BackButton(onBack)
+            Spacer(Modifier.width(8.dp))
             Text("Clash YAML 查看 / 编辑", style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
         }
         Text(
@@ -1764,7 +2069,8 @@ private fun BypassScreen(
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            TextButton(onClick = onBack) { Text("← 返回") }
+            BackButton(onBack)
+            Spacer(Modifier.width(8.dp))
             Text("选择走 ClashTier 的应用", style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
             Button(onClick = { onSave(picked.toList().sorted()) }) { Text("保存（${picked.size}）") }
         }

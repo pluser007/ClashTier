@@ -151,6 +151,9 @@ class ClashTierVpnService : VpnService() {
             while (isActive) {
                 runCatching { ProfileUpdater.tick(applicationContext) }
                     .onFailure { AppLog.w(TAG, "auto update tick failed", it) }
+                // 1.0.5：云同步自动检查（未开启自动同步或未到间隔时直接跳过）
+                runCatching { io.clashtier.app.data.SettingsSync.tick(applicationContext) }
+                    .onFailure { AppLog.w(TAG, "auto sync tick failed", it) }
                 delay(AUTO_UPDATE_CHECK_MS)
             }
         }

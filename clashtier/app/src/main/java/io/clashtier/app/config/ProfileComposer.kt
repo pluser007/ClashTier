@@ -141,6 +141,11 @@ object ProfileComposer {
         // ---- 5. 组装注入参数 ----
         val spec = LinkedHashMap<String, Any?>()
         spec["ztProxyName"] = ztProxyName
+        if (!clashOnly) {
+            // 两种后端都必须显式打开 UDP：mihomo 规则匹配时对 UDP 会跳过 SupportUDP=false 的出站（继续匹配下一条，
+            // 通常落到 DIRECT），libzt+socks5 与 mihomo 内置 zerotier 出站都依赖 udp: true 才会接 UDP 流量。
+            spec["ztSocksUdp"] = true
+        }
         if (mihomo != null) {
             val zt = LinkedHashMap<String, Any?>()
             if (mihomo.planet.isNotBlank()) zt["planet"] = mihomo.planet
@@ -157,7 +162,6 @@ object ProfileComposer {
             spec["ztMihomo"] = zt
         } else if (req.ztSocksPort > 0) {
             spec["ztSocksPort"] = req.ztSocksPort
-            spec["ztSocksUdp"] = true
         }
         spec["prependRules"] = effectivePlan.rules
         spec["appendMatchDirect"] = !hasMatch
